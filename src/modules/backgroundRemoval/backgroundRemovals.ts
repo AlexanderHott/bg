@@ -388,14 +388,7 @@ export async function renewBackgroundRemovalLease(options: {
   const [attempt] = await db
     .update(backgroundRemovalSchema.backgroundRemovalAttempts)
     .set({ leaseExpiresAt: new Date(now.getTime() + (options.leaseMs ?? ATTEMPT_LEASE_MS)) })
-    .where(
-      and(
-        eq(backgroundRemovalSchema.backgroundRemovalAttempts.id, options.attemptId),
-        eq(backgroundRemovalSchema.backgroundRemovalAttempts.status, "processing"),
-        eq(backgroundRemovalSchema.backgroundRemovalAttempts.leaseToken, options.leaseToken),
-        gt(backgroundRemovalSchema.backgroundRemovalAttempts.leaseExpiresAt, now),
-      ),
-    )
+    .where(holdsLiveLease(options.attemptId, options.leaseToken, now))
     .returning();
   return attempt;
 }
@@ -411,14 +404,7 @@ export async function completeBackgroundRemovalAttempt(options: {
     const [attempt] = await tx
       .update(backgroundRemovalSchema.backgroundRemovalAttempts)
       .set({ status: "ready", outputFileId: options.outputFileId, completedAt: now })
-      .where(
-        and(
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.id, options.attemptId),
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.status, "processing"),
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.leaseToken, options.leaseToken),
-          gt(backgroundRemovalSchema.backgroundRemovalAttempts.leaseExpiresAt, now),
-        ),
-      )
+      .where(holdsLiveLease(options.attemptId, options.leaseToken, now))
       .returning();
     if (!attempt) return err({ kind: "LEASE_LOST" } as const);
 
@@ -439,14 +425,7 @@ export async function failBackgroundRemovalAttempt(options: {
     const [attempt] = await tx
       .update(backgroundRemovalSchema.backgroundRemovalAttempts)
       .set({ status: "failed", failureCode: options.failureCode, completedAt: now })
-      .where(
-        and(
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.id, options.attemptId),
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.status, "processing"),
-          eq(backgroundRemovalSchema.backgroundRemovalAttempts.leaseToken, options.leaseToken),
-          gt(backgroundRemovalSchema.backgroundRemovalAttempts.leaseExpiresAt, now),
-        ),
-      )
+      .where(holdsLiveLease(options.attemptId, options.leaseToken, now))
       .returning();
     if (!attempt) return err({ kind: "LEASE_LOST" } as const);
 
@@ -857,6 +836,17 @@ async function hydrateSummaries(
       ...(latestAttempt.completedAt ? { completedAt: latestAttempt.completedAt } : {}),
     } satisfies BackgroundRemovalSummary;
   });
+}
+
+/** Matches an attempt whose lease the caller still holds and hasn't expired. */
+function holdsLiveLease(attemptId: string, leaseToken: string, now: Date) {
+  const attempts = backgroundRemovalSchema.backgroundRemovalAttempts;
+  return and(
+    eq(attempts.id, attemptId),
+    eq(attempts.status, "processing"),
+    eq(attempts.leaseToken, leaseToken),
+    gt(attempts.leaseExpiresAt, now),
+  );
 }
 
 function createOutputStorageKey(
